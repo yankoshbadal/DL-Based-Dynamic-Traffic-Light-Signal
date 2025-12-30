@@ -1,0 +1,245 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Live Traffic Density Dashboard</title>
+
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            padding: 20px;
+            background-image: url("{% static 'dashboard/images/background.png' %}");
+            background-size:contain;
+            background-repeat: no-repeat;
+        }
+        h2 {
+            color: #333;
+        }
+        .lane {
+            background: #ffffff;
+            padding: 8px 12px;
+            margin: 6px 0;
+            border-radius: 4px;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+            width: 380px;
+        }
+        .green {
+            background-color: #d4edda;
+            border-left: 6px solid #28a745;
+        }
+        .red {
+            background-color: #f8d7da;
+            border-left: 6px solid #dc3545;
+        }
+        .red-light-ns{
+            position: absolute;
+            width: 40px;
+            height: 40px;
+            border-radius: 50%;
+            border: 2px solid black;
+            margin: 20px;
+            margin-left: 47.65%;
+            margin-top: 7%;
+        }
+        .green-light-ns{
+            position: absolute;
+            width: 40px;
+            height: 40px;
+            border-radius: 50%;
+            border: 2px solid black;
+            margin: 20px;
+            margin-left: 47.65%;
+            margin-top: 10%;
+        }
+        .red-light-we{
+            position: absolute;
+            width: 40px;
+            height: 40px;
+            border-radius: 50%;
+            border: 2px solid black;
+            margin: 20px;
+            margin-left: 67.95%;
+            margin-top: 11.5%;
+        }
+        .green-light-we{
+            position: absolute;
+            width: 40px;
+            height: 40px;
+            border-radius: 50%;
+            border: 2px solid black;      
+            margin: 20px;
+            margin-left: 64.95%;
+            margin-top: 11.5%;
+        }
+        .light-green{
+            background: radial-gradient(circle at 30% 30%, #ccffcc, #00ff00 60%, #009900);
+            box-shadow:
+               0 0 10px rgba(0, 255, 0, 0.8),
+               0 0 25px rgba(0, 255, 0, 0.7),
+               0 0 50px rgba(0, 255, 0, 0.6),
+               0 0 80px rgba(0, 255, 0, 0.4);
+        }
+        .light-red{
+            background: radial-gradient(circle at 30% 30%, #ffcccc, #ff0000 60%, #b30000);
+    
+            box-shadow:
+                0 0 10px rgba(255, 0, 0, 0.8),
+                0 0 25px rgba(255, 0, 0, 0.7),
+                0 0 50px rgba(255, 0, 0, 0.6),
+                0 0 80px rgba(255, 0, 0, 0.4);
+        }
+        .dim-green{
+             background: #128a02 ;
+        }
+        .dim-red{
+             background: #aa0000 ;
+        }
+
+    </style>
+</head>
+<body>
+    <div id="rns" class="red-light-ns"></div>
+    <div id="rwe" class="red-light-we"></div>
+
+
+    <div id="gns" class="green-light-ns"></div>
+    <div id="gwe" class="green-light-we"></div>
+
+
+<h2>🚦 Live Traffic Density & Dynamic Signal Control</h2>
+
+<div id="density">Loading data...</div>
+
+<script>
+/* signal state */
+let currentGreen = null;
+let greenEndTime = 0;
+let lastGreenDuration = 0;
+
+/* predefined values*/
+const MIN_GREEN = 10;
+const MAX_GREEN = 60;
+const CLEAR_THRESHOLD = 2;
+
+/* green time */
+function computeGreenTime(active, other) {
+    const ratio = active / (other + 1);
+    let time = MIN_GREEN + ratio * 10;
+
+    // fairness
+    if (lastGreenDuration >= 40 && time < 20) {
+        time = 20;
+    }
+
+    return Math.min(Math.round(time), MAX_GREEN);
+}
+
+async function fetchDensity() {
+    try {
+        const res = await fetch("/api/density/", { cache: "no-store" });
+        const data = await res.json();
+
+        let html = "";
+
+        if (data.lanes) {
+            const lanes = data.lanes;
+
+            const v1_north_incoming = lanes.video1_up || 0;
+            const v3_south_incoming   = lanes.video3_up   || 0;
+            const v2_east_incoming = lanes.video2_up || 0;
+            const v4_west_incoming   = lanes.video4_up   || 0;
+
+            const northSouth = v1_north_incoming + v3_south_incoming;
+            const eastWest   = v2_east_incoming + v4_west_incoming;
+
+            const now = Date.now() / 1000;
+
+            // initial green
+            if (currentGreen === null) {
+                currentGreen = (northSouth >= eastWest) ? "NS" : "EW";
+                lastGreenDuration = computeGreenTime(
+                    currentGreen === "NS" ? northSouth : eastWest,
+                    currentGreen === "NS" ? eastWest : northSouth
+                );
+                greenEndTime = now + lastGreenDuration;
+            }
+
+            // soft early override
+            if (currentGreen === "NS" && northSouth <= CLEAR_THRESHOLD) {
+                greenEndTime = Math.min(greenEndTime, now + 5);
+            }
+            else if (currentGreen === "EW" && eastWest <= CLEAR_THRESHOLD) {
+                greenEndTime = Math.min(greenEndTime, now + 5);
+            }
+
+            // normal switch
+            else if (now >= greenEndTime) {
+                currentGreen = (currentGreen === "NS") ? "EW" : "NS";
+                lastGreenDuration = computeGreenTime(
+                    currentGreen === "NS" ? northSouth : eastWest,
+                    currentGreen === "NS" ? eastWest : northSouth
+                );
+                greenEndTime = now + lastGreenDuration;
+            }
+
+            //---- Display Light ----
+            const gns = document.getElementById("gns");
+            const gwe = document.getElementById("gwe");
+            const rns = document.getElementById("rns");
+            const rwe = document.getElementById("rwe");
+
+
+            if (currentGreen === "NS") {
+                gns.classList.remove("dim-green");
+                gns.classList.add("light-green");
+                rns.classList.add("dim-red");
+                rns.classList.remove("light-red");
+                gwe.classList.remove("light-green");
+                gwe.classList.add("dim-green");
+                rwe.classList.remove("dim-red");
+                rwe.classList.add("light-red");
+            } else if(currentGreen === "EW") {
+                gns.classList.remove("light-green");
+                gns.classList.add("dim-green");
+                rns.classList.add("light-red");
+                rns.classList.remove("dim-red");
+                gwe.classList.remove("dim-green");
+                gwe.classList.add("light-green");
+                rwe.classList.add("dim-red");
+                rwe.classList.remove("light-red");
+            } else{console.log("Error in signal lights");}
+            // ----- DISPLAY -----
+            const greenDirection =
+                currentGreen === "NS" ? "North–South" : "East–West";
+
+            const timeRemaining =
+                Math.max(0, Math.round(greenEndTime - now));
+
+            html += `<div class="lane"><b>North–South Density (V1↓ + V3↑)</b>: ${northSouth}</div>`;
+            html += `<div class="lane"><b>East–West Density (V2→ + V4←)</b>: ${eastWest}</div>`;
+            html += `<div class="lane green"><b>GREEN</b>: ${greenDirection}</div>`;
+            html += `<div class="lane"><b>Time Remaining</b>: ${timeRemaining}s</div>`;
+
+            html += `<p>More Data</p><div class="lane"><b>Raw Lane Densities</b></div>`;
+            for (const lane in lanes) {
+                html += `<div class="lane">${lane}: ${lanes[lane]}</div>`;
+            }
+        }
+
+        document.getElementById("density").innerHTML = html;
+
+    } catch (e) {
+        document.getElementById("density").innerHTML =
+            "<div style='color:red;'>Error fetching data</div>";
+    }
+}
+
+setInterval(fetchDensity, 1000);
+fetchDensity();
+</script>
+
+
+
+</body>
+</html>
